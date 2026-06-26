@@ -21,7 +21,8 @@ def evaluate(code: str, policy_adjust: float = 0.0):
     subs = {}
 
     # 个股相对沪深300 的 60 日强弱(相对强弱 RS)
-    # 与 market/timing 用同样的 days,命中同一缓存,既省请求又减少失败概率
+    # 个股与指数用 days=400,命中 market/timing 同一缓存(省请求、减失败);
+    # 行业板块线(下方 board_industry_hist)用其默认天数,_ret(20) 够用即可
     sh = ds.stock_hist(code, days=400)
     idx = ds.index_hist(config.INDEX_SYMBOL, days=400)
     if sh is not None and idx is not None and "收盘" in sh.columns and "收盘" in idx.columns:

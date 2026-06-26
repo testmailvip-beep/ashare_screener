@@ -77,7 +77,7 @@ def _roe_ttm(pf_df, bs_df):
     eq_prev = eq.get(py_same)
     if eq_now is None:
         return None
-    avg_eq = (eq_now + eq_prev) / 2 if eq_prev else eq_now
+    avg_eq = (eq_now + eq_prev) / 2 if eq_prev is not None else eq_now
     if avg_eq <= 0:
         return None
     return ttm_profit / avg_eq * 100
