@@ -344,22 +344,46 @@ def main():
     ap.add_argument("codes", nargs="*")
     ap.add_argument("--start", default="2019-01")
     ap.add_argument("--horizon", type=int, default=60, help="前向交易日数")
+    ap.add_argument("--sample", type=int, default=0,
+                    help=">0 时从全市场随机抽样这么多只(含中小盘),忽略 codes")
+    ap.add_argument("--seed", type=int, default=42, help="抽样随机种子(可复现)")
+    ap.add_argument("--exclude-st", action="store_true",
+                    help="抽样时剔除当前名称含 ST/退 的股票(贴近线上一票否决)")
     args = ap.parse_args()
     set_verbose(False)
-    codes = [normalize_code(c) for c in args.codes] or DEFAULT_UNIVERSE
+
+    if args.sample > 0:
+        import random
+        lst = ds.all_a_codes()
+        if lst is None:
+            print("无法获取全市场清单")
+            return
+        col = "code" if "code" in lst.columns else lst.columns[0]
+        ncol = "name" if "name" in lst.columns else (lst.columns[1] if lst.shape[1] > 1 else None)
+        pool_codes = lst[col].astype(str).tolist()
+        if args.exclude_st and ncol:
+            names = lst[ncol].astype(str).tolist()
+            pool_codes = [c for c, n in zip(pool_codes, names)
+                          if "ST" not in n.upper() and "退" not in n]
+        random.seed(args.seed)
+        codes = [normalize_code(c) for c in random.sample(pool_codes, min(args.sample, len(pool_codes)))]
+        print(f"全市场随机抽样 {len(codes)} 只(seed={args.seed}"
+              f"{',已剔ST' if args.exclude_st else ''}),候选池 {len(pool_codes)} 只")
+    else:
+        codes = [normalize_code(c) for c in args.codes] or DEFAULT_UNIVERSE
     H = args.horizon
 
     allrows = []
     per_stock = []
+    loaded = 0
     for code in codes:
         ctx = load(code)
         if ctx is None:
-            print(f"  {code} 数据缺失,跳过")
             continue
         df = backtest_stock(ctx, args.start, H)
         if df.empty:
-            print(f"  {code} 无有效样本")
             continue
+        loaded += 1
         df["code"] = code
         allrows.append(df)
         ic = _spearman(df["total"], df["exc"])
@@ -397,13 +421,24 @@ def main():
     print(f"\n【整体 IC】 score vs 前向{H}日超额收益 的 Spearman 相关 = "
           f"{ic_all:.3f}  ({'有正向预测力' if ic_all>0.03 else '几乎无预测力' if abs(ic_all)<=0.03 else '反向'})")
 
-    print("\n【分股票】")
     pdf = pd.DataFrame(per_stock)
-    print(pdf.to_string(index=False))
+    print(f"\n【载入 {loaded} 只 / 请求 {len(codes)} 只】")
+    if loaded <= 20:
+        print("\n【分股票】")
+        print(pdf.to_string(index=False))
+    else:
+        ics = pdf["IC(超额)"].dropna()
+        print("\n【分股票 IC 分布】")
+        print(f"  IC 均值 {ics.mean():.3f}  中位 {ics.median():.3f}  "
+              f">0 占比 {(ics>0).mean():.1%}  (n={len(ics)})")
+        print(f"  BUY档超额>大盘的股票占比:"
+              f"{(pdf['BUY档超额均值'].dropna()>0).mean():.1%}")
 
     print("\n" + "-" * 70)
-    print("⚠ 局限:①标的是人工挑的知名幸存股(选择/幸存偏差,IC 偏乐观);"
-          "②月度重叠样本有自相关,统计显著性被高估;③未计交易成本/冲击;"
+    note = ("⚠ 局限:①随机抽样仅含**当前在市**股票,仍有幸存偏差(已退市的没纳入);"
+            if args.sample > 0 else
+            "⚠ 局限:①标的是人工挑的知名幸存股(选择/幸存偏差,IC 偏乐观);")
+    print(note + "②月度重叠样本有自相关,统计显著性被高估;③未计交易成本/冲击;"
           "④单股信号非组合,无风险中性化。结论只作逻辑有效性的方向性参考,不可外推为实盘收益。")
 
 

@@ -76,6 +76,12 @@ def stock_hist(code: str, days: int = 400, adjust: str = "qfq"):
         f"stock_hist {c}")
 
 
+@disk_cache(ttl=60 * 60 * 24)
+def all_a_codes():
+    """全 A 股代码+名称清单(不依赖被拦的 push2)。"""
+    return _safe(lambda: ak.stock_info_a_code_name(), "all_a_codes")
+
+
 @disk_cache(ttl=60 * 60 * 6)
 def stock_hist_full(code: str, start: str = "20160101", adjust: str = "qfq"):
     """长历史日线(回测用)。"""
