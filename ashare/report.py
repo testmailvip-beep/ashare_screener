@@ -32,6 +32,10 @@ def render(r: dict) -> str:
         L.append("⚠ 风险提示:")
         for x in v["warnings"]:
             L.append(f"    • {x}")
+    if v.get("unchecked"):
+        L.append("❓ 以下风控项未能核查(数据源失败,勿当作\"无风险\"):")
+        for x in v["unchecked"]:
+            L.append(f"    • {x}")
     if v["checks"]:
         L.append("   风控核查:" + _kv(v["checks"]))
 
@@ -43,7 +47,8 @@ def render(r: dict) -> str:
     if mkt.get("signals"):
         L.append("   " + _kv(mkt["signals"]))
     if r["capped"]:
-        L.append(f"   ⚠ 大盘关闭,总分已封顶至 {config.MARKET_CLOSED_CAP}")
+        cap = config.MARKET_HALF_CAP if r["gate"] == "HALF" else config.MARKET_CLOSED_CAP
+        L.append(f"   ⚠ 大盘{_GATE_LABEL.get(r['gate'])},总分已封顶至 {cap}")
 
     # 各层
     order = [("industry", "第1层 行业/政策"), ("fundamental", "第2层 基本面+订单"),

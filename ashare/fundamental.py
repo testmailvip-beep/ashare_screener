@@ -30,6 +30,59 @@ def _g(row: dict, *cands):
     return None
 
 
+def _by_date(df, *cands):
+    """把报表宽表整理成 {报告期'YYYY-MM-DD': 值} 字典(取候选列第一个有值的)。"""
+    out = {}
+    if df is None or df.empty or "REPORT_DATE" not in df.columns:
+        return out
+    for r in df.to_dict("records"):
+        d = str(r.get("REPORT_DATE", ""))[:10]
+        for c in cands:
+            v = to_float(r.get(c))
+            if v is not None:
+                out[d] = v
+                break
+    return out
+
+
+def _ttm(series: dict):
+    """由报告期累计值算 TTM:最新累计 + 去年年报 − 去年同期累计。
+    series: {'YYYY-MM-DD': 累计值}。最新期是年报则直接返回。返回 (ttm, 最新期)。"""
+    if not series:
+        return None, None
+    latest = max(series)             # 'YYYY-MM-DD'
+    lv = series[latest]
+    y, mmdd = latest[:4], latest[5:]
+    if mmdd == "12-31":              # 年报,累计即全年
+        return lv, latest
+    py = str(int(y) - 1)
+    annual = series.get(f"{py}-12-31")
+    same = series.get(f"{py}-{mmdd}")
+    if annual is None or same is None:
+        return None, latest
+    return lv + annual - same, latest
+
+
+def _roe_ttm(pf_df, bs_df):
+    """TTM ROE(%) = TTM 归母净利 / 平均归母净资产 ×100。口径与年度阈值一致。"""
+    profit = _by_date(pf_df, "PARENT_NETPROFIT", "NETPROFIT")
+    ttm_profit, latest = _ttm(profit)
+    if ttm_profit is None:
+        return None
+    eq = _by_date(bs_df, "TOTAL_PARENT_EQUITY", "TOTAL_EQUITY")
+    if not eq or latest is None:
+        return None
+    eq_now = eq.get(latest)
+    py_same = f"{int(latest[:4]) - 1}{latest[4:]}"
+    eq_prev = eq.get(py_same)
+    if eq_now is None:
+        return None
+    avg_eq = (eq_now + eq_prev) / 2 if eq_prev else eq_now
+    if avg_eq <= 0:
+        return None
+    return ttm_profit / avg_eq * 100
+
+
 def _fa_value(df, *keywords):
     """财务摘要长表:'指标' 列含关键词的行,取最新日期列的值。"""
     if df is None or df.empty or "指标" not in df.columns:
@@ -38,6 +91,24 @@ def _fa_value(df, *keywords):
     if not date_cols:
         return None
     latest = max(date_cols)
+    for _, r in df.iterrows():
+        name = str(r.get("指标", ""))
+        if any(k in name for k in keywords):
+            v = to_float(r.get(latest))
+            if v is not None:
+                return v
+    return None
+
+
+def _fa_value_annual(df, *keywords):
+    """财务摘要长表:取最近一个**年报(YYYY1231)**列的值,保证口径=年度。"""
+    if df is None or df.empty or "指标" not in df.columns:
+        return None
+    annual_cols = [c for c in df.columns
+                   if str(c).isdigit() and len(str(c)) == 8 and str(c).endswith("1231")]
+    if not annual_cols:
+        return None
+    latest = max(annual_cols)
     for _, r in df.iterrows():
         name = str(r.get("指标", ""))
         if any(k in name for k in keywords):
@@ -66,8 +137,10 @@ def _lin(value, ok, good, reverse=False):
 
 
 def evaluate(code: str):
-    bs = _latest_row(ds.balance_sheet(code))
-    pf = _latest_row(ds.profit_sheet(code))
+    bs_df = ds.balance_sheet(code)
+    pf_df = ds.profit_sheet(code)
+    bs = _latest_row(bs_df)
+    pf = _latest_row(pf_df)
     cf = _latest_row(ds.cashflow_sheet(code))
     fa = ds.financial_abstract(code)
 
@@ -129,17 +202,30 @@ def evaluate(code: str):
     else:
         notes.append("· 合同负债占比低/缺失,订单项不适用(可查公告/调研补充)")
 
-    # ── 毛利率 / ROE / 资产负债率(来自财务摘要)──
+    # ── 毛利率 / ROE / 资产负债率 ──
+    # 毛利率、资产负债率是比率,单季≈年度,口径中性,直接取摘要最新值。
     gm = _fa_value(fa, "毛利率")
-    roe = _fa_value(fa, "净资产收益率", "ROE")
     debt = _fa_value(fa, "资产负债率")
+    # ROE 是与期间长度相关的指标:单季 ROE ≈ 年度/4,直接拿单季比年度阈值会系统性低估。
+    # 故优先自算 TTM ROE;失败则回退年报列;再不行才用单季值并标注。
+    roe = _roe_ttm(pf_df, bs_df)
+    roe_basis = "TTM"
+    if roe is None:
+        roe = _fa_value_annual(fa, "净资产收益率", "ROE")
+        roe_basis = "年报"
+    if roe is None:
+        roe = _fa_value(fa, "净资产收益率", "ROE")
+        roe_basis = "单季(口径偏低,仅参考)"
     raw["毛利率%"] = gm
-    raw["ROE%"] = roe
+    raw["ROE%"] = round(roe, 2) if roe is not None else None
+    raw["ROE口径"] = roe_basis if roe is not None else None
     raw["资产负债率%"] = debt
     if gm is not None:
         subs["毛利率"] = _lin(gm, F["gross_margin_floor"], F["gross_margin_floor"] + 25)
     if roe is not None:
         subs["ROE"] = _lin(roe, F["roe_ok"], F["roe_good"])
+        if roe_basis.startswith("单季"):
+            notes.append("⚠ ROE 仅取到单季值,实际偏低,得分仅供参考")
     if debt is not None:
         # 负债率越低越好;70% 以上明显扣分(非金融)
         subs["负债率"] = 100.0 if debt < 40 else (60.0 if debt < F["debt_ratio_high"] else 25.0)

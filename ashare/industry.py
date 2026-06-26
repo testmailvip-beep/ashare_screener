@@ -21,8 +21,9 @@ def evaluate(code: str, policy_adjust: float = 0.0):
     subs = {}
 
     # 个股相对沪深300 的 60 日强弱(相对强弱 RS)
-    sh = ds.stock_hist(code, days=200)
-    idx = ds.index_hist(config.INDEX_SYMBOL, days=200)
+    # 与 market/timing 用同样的 days,命中同一缓存,既省请求又减少失败概率
+    sh = ds.stock_hist(code, days=400)
+    idx = ds.index_hist(config.INDEX_SYMBOL, days=400)
     if sh is not None and idx is not None and "收盘" in sh.columns and "收盘" in idx.columns:
         s = [to_float(x) for x in sh["收盘"].tolist()]
         i = [to_float(x) for x in idx["收盘"].tolist()]
@@ -56,13 +57,20 @@ def evaluate(code: str, policy_adjust: float = 0.0):
         notes.append(f"人工政策修正:{policy_adjust:+.0f}")
 
     valid = {k: v for k, v in subs.items() if v is not None}
+    # 与其它层口径一致:无任何自动数据且无人工修正时,返回 None -> 聚合时不计权,
+    # 不再硬塞中性 50 把总分往中间拽。
+    if not valid and not policy_adjust:
+        return {"score": None, "subs": {}, "raw": raw,
+                "notes": ["· 行业/相对强弱数据缺失,本层不计权"],
+                "policy_adjust": 0.0, "missing": True}
     base = sum(valid.values()) / len(valid) if valid else 50.0
     score = clamp(base + policy_adjust)
     return {
         "score": round(score, 1),
         "subs": valid,
         "raw": raw,
-        "notes": notes or (["· 行业数据有限,以相对强弱为主"] if valid else []),
+        "notes": notes or (["· 行业数据有限,以相对强弱为主"] if valid else
+                           ["· 仅人工政策修正,无自动数据"]),
         "policy_adjust": policy_adjust,
         "missing": not valid,
     }

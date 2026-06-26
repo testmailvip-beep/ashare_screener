@@ -45,20 +45,8 @@ def evaluate():
     else:
         detail["指数数据"] = "缺失(指数接口不可用)"
 
-    # 6 北向资金近期净流入
-    nb = ds.northbound_summary()
-    nb_net = None
-    if nb is not None:
-        for col in nb.columns:
-            if "净买" in col or ("净" in col and "流入" in col):
-                nums = [to_float(x) for x in nb[col].tolist()]
-                nums = [x for x in nums if x is not None]
-                if nums:
-                    nb_net = sum(nums)
-                    break
-    if nb_net is not None:
-        signals["北向净流入"] = nb_net > 0
-        detail["北向合计(估)"] = round(nb_net, 1)
+    # 注:北向资金实时净额自 2024-08 起停止披露,且汇总表混入南向,
+    # 已移除该信号以免失真。如需资金面,改用陆股通周频持股变动另行实现。
 
     decided = {k: v for k, v in signals.items() if v is not None}
     bull = sum(1 for v in decided.values() if v)

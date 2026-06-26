@@ -37,18 +37,20 @@ def evaluate_stock(code: str, policy_adjust: float = 0.0, market_ctx: dict | Non
             contrib[key] = round(s * w / 100, 1)
     total = num / den if den else None     # 0~100
 
-    # 闸门约束:市场关闭时压制总分,提示降仓/空仓
+    # 闸门约束:关闭→重压并降级;半开→轻压(降仓、不追高)
     gate = mkt.get("gate", "OPEN")
     capped = False
     if total is not None and gate == "CLOSED" and total > config.MARKET_CLOSED_CAP:
         total, capped = config.MARKET_CLOSED_CAP, True
+    elif total is not None and gate == "HALF" and total > config.MARKET_HALF_CAP:
+        total, capped = config.MARKET_HALF_CAP, True
 
     # 决策
     if veto["veto"]:
         decision, action = "VETO", "一票否决,放弃"
     elif total is None:
         decision, action = "NO_DATA", "数据不足,无法评分"
-    elif total >= config.BUY_SCORE and gate != "CLOSED":
+    elif total >= config.BUY_SCORE and gate not in ("CLOSED", "HALF"):
         decision, action = "BUY", "可分批建仓(配合止损)"
     elif total >= config.WATCH_SCORE:
         decision, action = "WATCH", "进观察池,等择时/闸门改善"
@@ -56,6 +58,8 @@ def evaluate_stock(code: str, policy_adjust: float = 0.0, market_ctx: dict | Non
         decision, action = "PASS", "不符合标准,放弃"
     if gate == "CLOSED" and decision == "BUY":
         decision, action = "WATCH", "个股达标但大盘闸门关闭,建议空仓等待"
+    if gate == "HALF" and decision == "BUY":
+        action = "可建仓但大盘半开,建议半仓、不追高"
 
     return {
         "code": code,
