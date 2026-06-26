@@ -339,6 +339,47 @@ def _bucket(t):
     return "PASS(<60)"
 
 
+def _max_drawdown(equity):
+    peak, mdd = equity[0], 0.0
+    for v in equity:
+        peak = max(peak, v)
+        mdd = min(mdd, v / peak - 1)
+    return mdd
+
+
+def _metrics(rets):
+    rets = [r for r in rets if r is not None]
+    if not rets:
+        return None
+    eq, v = [1.0], 1.0
+    for r in rets:
+        v *= (1 + r)
+        eq.append(v)
+    n = len(rets)
+    return {"n月": n, "累计": v - 1, "年化": v ** (12.0 / n) - 1,
+            "月胜率": sum(1 for r in rets if r > 0) / n,
+            "月均": sum(rets) / n, "最大回撤": _max_drawdown(eq)}
+
+
+def portfolio_sim(pool, thr):
+    """按月调仓组合:每月持有 total>=thr 的股票等权(horizon≈21=1个月)。
+    对比:同月全样本等权(universe beta)。返回各策略指标。"""
+    pool = pool.copy()
+    pool["ym"] = pool["asof"].dt.to_period("M")
+    strat, allw, cover = [], [], []
+    for ym in sorted(pool["ym"].unique()):
+        g = pool[pool["ym"] == ym]
+        sel = g[g["total"] >= thr]
+        if len(sel) == 0:
+            continue
+        strat.append(sel["fwd"].mean())
+        allw.append(g["fwd"].mean())
+        cover.append(len(sel))
+    return {"BUY组合": _metrics(strat), "等权全市场": _metrics(allw),
+            "平均持仓数": round(sum(cover) / len(cover), 1) if cover else 0,
+            "有持仓月数": len(cover)}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("codes", nargs="*")
@@ -349,6 +390,8 @@ def main():
     ap.add_argument("--seed", type=int, default=42, help="抽样随机种子(可复现)")
     ap.add_argument("--exclude-st", action="store_true",
                     help="抽样时剔除当前名称含 ST/退 的股票(贴近线上一票否决)")
+    ap.add_argument("--portfolio", action="store_true",
+                    help="组合模拟:每月持有 BUY 股等权,输出年化/胜率/回撤(建议配 --horizon 21)")
     args = ap.parse_args()
     set_verbose(False)
 
@@ -440,6 +483,21 @@ def main():
             "⚠ 局限:①标的是人工挑的知名幸存股(选择/幸存偏差,IC 偏乐观);")
     print(note + "②月度重叠样本有自相关,统计显著性被高估;③未计交易成本/冲击;"
           "④单股信号非组合,无风险中性化。结论只作逻辑有效性的方向性参考,不可外推为实盘收益。")
+
+    if args.portfolio:
+        ps = portfolio_sim(pool, config.BUY_SCORE)
+        print("\n" + "=" * 70)
+        print(f" 组合模拟(每月持 BUY≥{config.BUY_SCORE} 等权,前向{H}日≈持有期)"
+              f"  平均持仓 {ps['平均持仓数']} 只 / {ps['有持仓月数']} 个月")
+        print("=" * 70)
+        print(f"{'策略':<14}{'累计收益':>10}{'年化':>10}{'月胜率':>9}{'月均':>9}{'最大回撤':>10}")
+        for name in ["BUY组合", "等权全市场"]:
+            m = ps[name]
+            if m:
+                print(f"{name:<14}{m['累计']:>10.1%}{m['年化']:>10.1%}{m['月胜率']:>9.1%}"
+                      f"{m['月均']:>9.2%}{m['最大回撤']:>10.1%}")
+        print("注:已扣前向重叠近似;未扣交易成本(双边约0.1-0.3%/次会进一步拉低)。"
+              "\n'BUY组合'减'等权全市场'≈算法相对自身股票池的择股超额;若两者接近,说明算法没选出比随便买更好的票。")
 
 
 if __name__ == "__main__":
