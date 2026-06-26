@@ -55,6 +55,8 @@ def main():
     ap.add_argument("--sample", type=int, default=0)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--top", type=int, default=20)
+    ap.add_argument("--clean", action="store_true",
+                    help="卫星模式:剔除价值陷阱(营收负增长/ROE异常/现金流差),只留便宜+真质量+成长")
     args = ap.parse_args()
     set_verbose(False)
 
@@ -88,11 +90,28 @@ def main():
 
     scored = [r for r in rows if r["total"] is not None and not r["veto"]]
     vetoed = [r for r in rows if r["veto"]]
+
+    # 卫星模式:剔除"便宜但烂"的价值陷阱
+    dropped = []
+    if args.clean:
+        kept = []
+        for r in scored:
+            rev, roe, cf = r["营收YoY"], r["ROE"], r["现金流/净利"]
+            why = None
+            if rev is not None and rev < 0:
+                why = f"营收{rev:.0f}%(在衰退)"
+            elif roe is not None and (roe > 60 or roe < 5):
+                why = f"ROE{roe:.0f}%(异常/太弱)"
+            elif cf is not None and cf < 0.3:
+                why = f"现金流/利{cf:.2f}(利润不实)"
+            (dropped if why else kept).append((r, why) if why else r)
+        scored = kept
+
     scored.sort(key=lambda x: x["total"], reverse=True)
 
     print("=" * 92)
-    print(f" 候选清单(价值{VAL_W:.0%}+基本面{FUND_W:.0%},已排雷)  载入{len(rows)}/{len(codes)}  "
-          f"显示 top {min(args.top, len(scored))}")
+    title = "卫星候选(便宜+真质量+成长,已剔价值陷阱)" if args.clean else "候选清单(价值+基本面,已排雷)"
+    print(f" {title}  载入{len(rows)}/{len(codes)}  显示 top {min(args.top, len(scored))}")
     print("=" * 92)
     print(f"{'排名':<4}{'代码':<8}{'名称':<9}{'总分':>6}{'估值':>6}{'基本面':>7}"
           f"{'PE分位':>7}{'ROE%':>7}{'营收YoY':>8}{'现金流/利':>9}  风险")
@@ -114,6 +133,9 @@ def main():
               f"{(r['val'] or 0):>6.0f}{(r['fund'] or 0):>7.0f}{pe_s:>7}{roe_s:>7}"
               f"{rev_s:>8}{cf_s:>9}  {'/'.join(flags)}")
 
+    if args.clean and dropped:
+        print(f"\n🗑 价值陷阱剔除 {len(dropped)} 只:" +
+              ", ".join(f"{r['name'] or r['code']}({why})" for r, why in dropped[:10]))
     if vetoed:
         print(f"\n⛔ 一票否决剔除 {len(vetoed)} 只:" +
               ", ".join(f"{r['name'] or r['code']}({r['veto_why'][0] if r['veto_why'] else ''})"
