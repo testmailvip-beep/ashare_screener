@@ -20,7 +20,7 @@ import config
 from ashare import datasource as ds
 from ashare.utils import to_float, normalize_code, set_verbose
 from backtest import (load, score_market, score_fundamental, score_valuation,
-                      score_timing, score_industry, _spearman, DEFAULT_UNIVERSE)
+                      score_timing, score_industry, _spearman, _metrics, DEFAULT_UNIVERSE)
 
 LAYERS = ["market", "industry", "fundamental", "valuation", "timing"]
 
@@ -65,6 +65,7 @@ def build_panel(codes, start, horizon):
                     if i0 and i1:
                         exc = fwd - (i1 / i0 - 1)
             row["exc"] = exc
+            row["fwd"] = fwd
             rows.append(row)
     return pd.DataFrame(rows), loaded
 
@@ -113,6 +114,22 @@ def topq_excess(panel, score, q=0.2):
         return None
     return {"月数": len(picks), "超额均值": np.mean(picks),
             "超额中位": np.median(picks), "月胜率": np.mean([p > 0 for p in picks])}
+
+
+def topn_portfolio(panel, score, n):
+    """每月按 score 选 top-n 等权,月度调仓。返回绝对/超额两套指标。"""
+    df = panel.copy()
+    df["s"] = score
+    df = df.dropna(subset=["s"])
+    abs_r, exc_r, cnt = [], [], []
+    for ym, g in df.groupby(df["asof"].dt.to_period("M")):
+        sel = g.nlargest(n, "s")
+        if len(sel) == 0:
+            continue
+        abs_r.append(sel["fwd"].mean())
+        exc_r.append(sel["exc"].mean())
+        cnt.append(len(sel))
+    return _metrics(abs_r), _metrics(exc_r), (sum(cnt) / len(cnt) if cnt else 0)
 
 
 def main():
@@ -184,6 +201,28 @@ def main():
     print("⚠ 解读:只有'优化权重'在**测试段(没参与算权重的数据)**上 IC/超额明显高于"
           "'原权重',才算真优化。若两者接近或优化更差,说明因子本身没信息,调权重也救不了。"
           "样本仍有幸存偏差+月度自相关,数字偏乐观。")
+
+    # ── 4. 集中持仓(3/5 只)样本外回测:训练段权重 → 测试段每月选 top-N ──
+    print("\n" + "=" * 70)
+    print(" 集中持仓样本外回测(测试段,每月调仓,训练段权重)")
+    print("=" * 70)
+    print(f"{'策略':<22}{'年化':>9}{'月胜率':>8}{'最大回撤':>9}{'年化超额':>9}")
+    for n in (3, 5):
+        for name, w in [(f"优化权重 top{n}", w_opt), (f"原权重 top{n}", w_orig)]:
+            sc = composite(test, w)
+            m_abs, m_exc, avg = topn_portfolio(test.assign(), sc, n)
+            if m_abs:
+                print(f"{name:<22}{m_abs['年化']:>9.1%}{m_abs['月胜率']:>8.0%}"
+                      f"{m_abs['最大回撤']:>9.1%}{m_exc['年化']:>9.1%}")
+    # 基准:等权全部
+    sc_all = pd.Series(1.0, index=test.index)
+    mb, mbe, _ = topn_portfolio(test.assign(), sc_all, 9999)
+    if mb:
+        print(f"{'等权全部(基准)':<20}{mb['年化']:>9.1%}{mb['月胜率']:>8.0%}"
+              f"{mb['最大回撤']:>9.1%}{mbe['年化']:>9.1%}")
+    print("\n⚠ 关键caveat:股票池仅 ~45 只**当前在市幸存股**,top-3/5 从幸存者里挑,"
+          "绝对收益严重偏高、不可外推;**年化超额(vs 大盘)**比绝对收益更可信,但同样偏乐观。"
+          "真要定论需纳入退市股 + walk-forward 多次验证。")
 
 
 if __name__ == "__main__":
